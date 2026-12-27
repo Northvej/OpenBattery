@@ -4,8 +4,11 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -14,13 +17,17 @@ namespace OpenBattery
     class TrayAppContext : ApplicationContext
     {
         private const string AutoStartRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string SettingsRegKey = @"Software\OpenBattery";
         private const string AppName = "OpenBattery";
+        private const string RemoteDbUrl = "https://raw.githubusercontent.com/Northvej/OpenBattery/main/devices.json";
+        private const string NewIssueUrl = "https://github.com/Northvej/OpenBattery/issues/new";
 
         private readonly NotifyIcon _trayIcon;
         private readonly PopupForm _popup;
         private readonly DevicePoller _poller = new DevicePoller();
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly ToolStripMenuItem _autoStartItem;
+        private readonly ToolStripMenuItem _autoUpdateDbItem;
         private readonly HashSet<string> _notifiedLow = new HashSet<string>();
         private readonly EventWaitHandle _showEvent;
         private bool _isPolling;
@@ -30,8 +37,14 @@ namespace OpenBattery
         public TrayAppContext(EventWaitHandle showEvent)
         {
             _showEvent = showEvent;
-            _popup = new PopupForm(() => TriggerPollAsync());
-            var _ = _popup.Handle;
+            _popup = new PopupForm(
+                () => TriggerPollAsync(),
+                group =>
+                {
+                    _poller.DismissGroup(group);
+                    TriggerPollAsync();
+                });
+            var handle = _popup.Handle;
 
             var menu = new ContextMenuStrip
             {
@@ -42,9 +55,19 @@ namespace OpenBattery
                 Font = new Font("Segoe UI", 9f)
             };
             menu.Items.Add("Обновить сейчас", null, (s, e) => TriggerPollAsync());
+            menu.Items.Add("Обновить базу устройств", null, (s, e) => UpdateDatabaseAsync(true));
             menu.Items.Add("Открыть devices.json", null, (s, e) => OpenConfigFile());
+            menu.Items.Add("Сообщить о новом устройстве...", null, (s, e) => OpenNewDeviceIssue());
             menu.Items.Add("Скопировать HID (VID/PID)", null, (s, e) => CopyDiagnostics());
             menu.Items.Add(new ToolStripSeparator());
+
+            _autoUpdateDbItem = new ToolStripMenuItem("Автообновление базы (GitHub)")
+            {
+                CheckOnClick = true,
+                Checked = IsAutoUpdateDbEnabled()
+            };
+            _autoUpdateDbItem.Click += (s, e) => SetAutoUpdateDb(_autoUpdateDbItem.Checked);
+            menu.Items.Add(_autoUpdateDbItem);
 
             _autoStartItem = new ToolStripMenuItem("Автозапуск с Windows")
             {
@@ -105,6 +128,14 @@ namespace OpenBattery
                 TriggerPollAsync();
             };
             _pollTimer.Start();
+
+            if (IsAutoUpdateDbEnabled())
+            {
+                Task.Delay(3500).ContinueWith(t =>
+                {
+                    if (!_exiting) UpdateDatabaseAsync(false);
+                });
+            }
         }
 
         private void TriggerPollAsync()
@@ -193,6 +224,103 @@ namespace OpenBattery
                 Clipboard.SetText(diag);
                 _trayIcon.ShowBalloonTip(3000, "OpenBattery",
                     "HID-диагностика скопирована в буфер обмена.", ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        private void OpenNewDeviceIssue()
+        {
+            try
+            {
+                string diag = DevicePoller.BuildHidDiagnostics();
+                string title = Uri.EscapeDataString("Device request: <model name>");
+                string body = Uri.EscapeDataString(
+                    "### Device model\n<Write your device brand & model here>\n\n### HID Diagnostics\n```\n" + diag + "```\n");
+                string url = NewIssueUrl + "?title=" + title + "&body=" + body;
+                if (url.Length > 1900)
+                {
+                    Clipboard.SetText(diag);
+                    url = NewIssueUrl + "?title=" + title;
+                    _trayIcon.ShowBalloonTip(3500, "OpenBattery",
+                        "HID-диагностика скопирована — вставьте её в открывшийся GitHub Issue.", ToolTipIcon.Info);
+                }
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        private void UpdateDatabaseAsync(bool notifyUser)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+                    using (var wc = new WebClient { Encoding = Encoding.UTF8 })
+                    {
+                        wc.Headers.Add("User-Agent", "OpenBattery/0.2");
+                        string json = wc.DownloadString(RemoteDbUrl);
+                        var ser = new JavaScriptSerializer();
+                        var parsed = ser.Deserialize<DeviceConfigFile>(json);
+                        if (parsed == null || parsed.devices == null || parsed.devices.Count == 0)
+                            throw new Exception("Invalid devices.json");
+
+                        string path = ProfileLoader.GetConfigPath();
+                        string current = File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : "";
+                        bool changed = !string.Equals(current.Trim(), json.Trim(), StringComparison.Ordinal);
+                        if (changed)
+                            File.WriteAllText(path, json, Encoding.UTF8);
+
+                        if (!_exiting && !_popup.IsDisposed && _popup.IsHandleCreated)
+                        {
+                            _popup.BeginInvoke((Action)(() =>
+                            {
+                                if (changed) TriggerPollAsync();
+                                if (notifyUser)
+                                {
+                                    _trayIcon.ShowBalloonTip(3000, "OpenBattery",
+                                        changed ? ("База устройств обновлена (" + parsed.devices.Count + " профилей).")
+                                                : "У вас уже актуальная база устройств.",
+                                        ToolTipIcon.Info);
+                                }
+                            }));
+                        }
+                    }
+                }
+                catch
+                {
+                    if (notifyUser && !_exiting && !_popup.IsDisposed && _popup.IsHandleCreated)
+                    {
+                        _popup.BeginInvoke((Action)(() =>
+                            _trayIcon.ShowBalloonTip(3000, "OpenBattery",
+                                "Не удалось обновить devices.json с GitHub.", ToolTipIcon.Warning)));
+                    }
+                }
+            });
+        }
+
+        private static bool IsAutoUpdateDbEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(SettingsRegKey, false))
+                {
+                    if (key == null) return true;
+                    object val = key.GetValue("AutoUpdateDb");
+                    return val == null || Convert.ToInt32(val) != 0;
+                }
+            }
+            catch { return true; }
+        }
+
+        private static void SetAutoUpdateDb(bool enable)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(SettingsRegKey))
+                {
+                    if (key != null) key.SetValue("AutoUpdateDb", enable ? 1 : 0, RegistryValueKind.DWord);
+                }
             }
             catch { }
         }

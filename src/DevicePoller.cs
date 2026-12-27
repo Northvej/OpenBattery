@@ -12,6 +12,16 @@ namespace OpenBattery
         private DateTime _configMtime = DateTime.MinValue;
         private readonly Dictionary<string, int> _lastKnownBattery = new Dictionary<string, int>();
         private readonly HashSet<string> _seenGroups = new HashSet<string>();
+        private readonly object _stateLock = new object();
+
+        public void DismissGroup(string group)
+        {
+            if (string.IsNullOrEmpty(group)) return;
+            lock (_stateLock)
+            {
+                _seenGroups.Remove(group);
+            }
+        }
 
         private void EnsureProfilesLoaded()
         {
@@ -54,17 +64,20 @@ namespace OpenBattery
                 {
                     results.Add(st);
                     activeGroups.Add(grp);
-                    _seenGroups.Add(grp);
+                    lock (_stateLock) { _seenGroups.Add(grp); }
                     if (string.Equals(p.protocol, "dualsense", StringComparison.OrdinalIgnoreCase))
                         dualSenseFound = true;
                 }
             }
 
             // 2. Keep previously seen groups visible as disconnected/off during this session
+            HashSet<string> seenSnapshot;
+            lock (_stateLock) { seenSnapshot = new HashSet<string>(_seenGroups); }
+
             foreach (var p in _profiles)
             {
                 string grp = string.IsNullOrEmpty(p.group) ? p.id : p.group;
-                if (activeGroups.Contains(grp) || !_seenGroups.Contains(grp)) continue;
+                if (activeGroups.Contains(grp) || !seenSnapshot.Contains(grp)) continue;
                 activeGroups.Add(grp);
                 results.Add(new DeviceStatus
                 {

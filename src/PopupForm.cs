@@ -11,13 +11,17 @@ namespace OpenBattery
         private List<DeviceStatus> _devices = new List<DeviceStatus>();
         private DateTime _lastRefresh = DateTime.MinValue;
         private readonly Action _onRefreshClick;
+        private readonly Action<string> _onDismissDevice;
         private Rectangle _refreshBtnRect;
+        private readonly Dictionary<int, Rectangle> _dismissRects = new Dictionary<int, Rectangle>();
         private bool _refreshHovered;
         private int _hoveredCardIndex = -1;
+        private int _hoveredDismissIndex = -1;
 
-        public PopupForm(Action onRefreshClick)
+        public PopupForm(Action onRefreshClick, Action<string> onDismissDevice)
         {
             _onRefreshClick = onRefreshClick;
+            _onDismissDevice = onDismissDevice;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -30,10 +34,11 @@ namespace OpenBattery
             MouseMove += OnMouseMoveHandler;
             MouseLeave += (s, e) =>
             {
-                if (_refreshHovered || _hoveredCardIndex != -1)
+                if (_refreshHovered || _hoveredCardIndex != -1 || _hoveredDismissIndex != -1)
                 {
                     _refreshHovered = false;
                     _hoveredCardIndex = -1;
+                    _hoveredDismissIndex = -1;
                     Cursor = Cursors.Default;
                     Invalidate();
                 }
@@ -83,31 +88,47 @@ namespace OpenBattery
         {
             bool hovBtn = _refreshBtnRect.Contains(e.Location);
             int hovCard = -1;
+            int hovDismiss = -1;
             int y = 60;
             for (int i = 0; i < _devices.Count; i++)
             {
                 if (new Rectangle(12, y, Width - 24, 62).Contains(e.Location))
                 {
                     hovCard = i;
+                    Rectangle dr;
+                    if (_dismissRects.TryGetValue(i, out dr) && dr.Contains(e.Location))
+                        hovDismiss = i;
                     break;
                 }
                 y += 70;
             }
 
-            if (hovBtn != _refreshHovered || hovCard != _hoveredCardIndex)
+            if (hovBtn != _refreshHovered || hovCard != _hoveredCardIndex || hovDismiss != _hoveredDismissIndex)
             {
                 _refreshHovered = hovBtn;
                 _hoveredCardIndex = hovCard;
-                Cursor = hovBtn ? Cursors.Hand : Cursors.Default;
+                _hoveredDismissIndex = hovDismiss;
+                Cursor = (hovBtn || hovDismiss != -1) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
 
         private void OnMouseClickHandler(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left && _refreshBtnRect.Contains(e.Location))
+            if (e.Button != MouseButtons.Left) return;
+            if (_refreshBtnRect.Contains(e.Location))
             {
                 if (_onRefreshClick != null) _onRefreshClick();
+                return;
+            }
+            foreach (var kv in _dismissRects)
+            {
+                if (kv.Value.Contains(e.Location) && kv.Key >= 0 && kv.Key < _devices.Count)
+                {
+                    var dev = _devices[kv.Key];
+                    if (_onDismissDevice != null) _onDismissDevice(dev.Group);
+                    return;
+                }
             }
         }
 
@@ -160,15 +181,16 @@ namespace OpenBattery
                 return;
             }
 
+            _dismissRects.Clear();
             int y = 60;
             for (int i = 0; i < _devices.Count; i++)
             {
-                DrawDeviceCard(g, _devices[i], new Rectangle(12, y, Width - 24, 62), i == _hoveredCardIndex);
+                DrawDeviceCard(g, i, _devices[i], new Rectangle(12, y, Width - 24, 62), i == _hoveredCardIndex);
                 y += 70;
             }
         }
 
-        private void DrawDeviceCard(Graphics g, DeviceStatus d, Rectangle rect, bool hovered)
+        private void DrawDeviceCard(Graphics g, int index, DeviceStatus d, Rectangle rect, bool hovered)
         {
             Color cardBg = hovered ? Color.FromArgb(44, 44, 52) : Color.FromArgb(37, 37, 43);
             Color cardBorder = hovered ? Color.FromArgb(66, 66, 78) : Color.FromArgb(48, 48, 56);
@@ -202,22 +224,40 @@ namespace OpenBattery
                 g.DrawString(d.Detail ?? "", detailFont, detailBrush, textX, rect.Y + 27);
             }
 
-            // Right side: percentage + optional charging bolt
-            string rightText = d.WiredOnly ? (d.Connected ? "USB" : "—") :
-                               d.BatteryPercent.HasValue ? (d.BatteryPercent.Value + "%") : "—";
-
-            using (var pctFont = new Font("Segoe UI Semibold", 11.5f))
-            using (var pctBrush = new SolidBrush(accent))
+            // Right side: dismiss button (x) for disconnected devices, otherwise percentage + bolt
+            if (!d.Connected)
             {
-                var sfRight = new StringFormat { Alignment = StringAlignment.Far };
-                var pctSize = g.MeasureString(rightText, pctFont);
-                g.DrawString(rightText, pctFont, pctBrush, new RectangleF(rect.X, rect.Y + 10, rect.Width - 13, 22), sfRight);
-
-                if (d.Charging && d.BatteryPercent.HasValue)
+                var dismissRect = new Rectangle(rect.Right - 36, rect.Y + 19, 24, 24);
+                _dismissRects[index] = dismissRect;
+                bool dismissHov = (_hoveredDismissIndex == index);
+                using (var bg = new SolidBrush(dismissHov ? Color.FromArgb(72, 46, 52) : Color.FromArgb(46, 46, 54)))
+                using (var pen = new Pen(dismissHov ? Color.FromArgb(248, 113, 113) : Color.FromArgb(150, 150, 166), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
-                    float boltX = rect.Right - 13 - pctSize.Width - 11;
-                    float boltY = rect.Y + 13;
-                    DrawBoltIcon(g, boltX, boltY, accent);
+                    FillRoundedRect(g, bg, dismissRect, 6);
+                    int cx = dismissRect.X + dismissRect.Width / 2;
+                    int cy = dismissRect.Y + dismissRect.Height / 2;
+                    g.DrawLine(pen, cx - 4, cy - 4, cx + 4, cy + 4);
+                    g.DrawLine(pen, cx + 4, cy - 4, cx - 4, cy + 4);
+                }
+            }
+            else
+            {
+                string rightText = d.WiredOnly ? "USB" :
+                                   d.BatteryPercent.HasValue ? (d.BatteryPercent.Value + "%") : "—";
+
+                using (var pctFont = new Font("Segoe UI Semibold", 11.5f))
+                using (var pctBrush = new SolidBrush(accent))
+                {
+                    var sfRight = new StringFormat { Alignment = StringAlignment.Far };
+                    var pctSize = g.MeasureString(rightText, pctFont);
+                    g.DrawString(rightText, pctFont, pctBrush, new RectangleF(rect.X, rect.Y + 10, rect.Width - 13, 22), sfRight);
+
+                    if (d.Charging && d.BatteryPercent.HasValue)
+                    {
+                        float boltX = rect.Right - 13 - pctSize.Width - 11;
+                        float boltY = rect.Y + 13;
+                        DrawBoltIcon(g, boltX, boltY, accent);
+                    }
                 }
             }
 
