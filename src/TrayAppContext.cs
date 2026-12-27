@@ -361,8 +361,29 @@ namespace OpenBattery
             }
         }
 
+        private static bool RunHidden(string fileName, string arguments)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(fileName, arguments)
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (var p = Process.Start(psi))
+                {
+                    p.WaitForExit(4000);
+                    return p.ExitCode == 0;
+                }
+            }
+            catch { return false; }
+        }
+
         private static bool IsAutoStartEnabled()
         {
+            if (RunHidden("schtasks.exe", "/Query /TN \"" + AppName + "\""))
+                return true;
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegKey, false))
@@ -373,16 +394,35 @@ namespace OpenBattery
 
         private static void SetAutoStart(bool enable)
         {
+            // Always clean legacy HKCU\...\Run entry to avoid Windows Attachment Manager security prompt on logon
             try
             {
                 using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegKey, true))
                 {
-                    if (key == null) return;
-                    if (enable) key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
-                    else key.DeleteValue(AppName, false);
+                    if (key != null) key.DeleteValue(AppName, false);
                 }
             }
             catch { }
+
+            if (enable)
+            {
+                string tr = "\\\"" + Application.ExecutablePath + "\\\"";
+                bool ok = RunHidden("schtasks.exe", "/Create /F /SC ONLOGON /TN \"" + AppName + "\" /TR \"" + tr + "\"");
+                if (!ok)
+                {
+                    // Fallback to registry Run if Task Scheduler is restricted
+                    try
+                    {
+                        using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegKey, true))
+                            if (key != null) key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                RunHidden("schtasks.exe", "/Delete /F /TN \"" + AppName + "\"");
+            }
         }
 
         private void ExitApp()
