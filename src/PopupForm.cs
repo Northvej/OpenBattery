@@ -12,16 +12,20 @@ namespace OpenBattery
         private DateTime _lastRefresh = DateTime.MinValue;
         private readonly Action _onRefreshClick;
         private readonly Action<string> _onDismissDevice;
+        private readonly Action _onTaskbarCreated;
+        private readonly int _taskbarCreatedMsg;
         private Rectangle _refreshBtnRect;
         private readonly Dictionary<int, Rectangle> _dismissRects = new Dictionary<int, Rectangle>();
         private bool _refreshHovered;
         private int _hoveredCardIndex = -1;
         private int _hoveredDismissIndex = -1;
 
-        public PopupForm(Action onRefreshClick, Action<string> onDismissDevice)
+        public PopupForm(Action onRefreshClick, Action<string> onDismissDevice, Action onTaskbarCreated)
         {
             _onRefreshClick = onRefreshClick;
             _onDismissDevice = onDismissDevice;
+            _onTaskbarCreated = onTaskbarCreated;
+            _taskbarCreatedMsg = HidNative.RegisterWindowMessage("TaskbarCreated");
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -44,6 +48,15 @@ namespace OpenBattery
                 }
             };
             MouseClick += OnMouseClickHandler;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (_taskbarCreatedMsg != 0 && m.Msg == _taskbarCreatedMsg)
+            {
+                if (_onTaskbarCreated != null) _onTaskbarCreated();
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnHandleCreated(EventArgs e)

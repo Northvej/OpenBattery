@@ -147,6 +147,12 @@ namespace OpenBattery
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern bool DeleteFile(string lpFileName);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern int RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
         public const uint DIGCF_PRESENT = 0x02;
         public const uint DIGCF_ALLCLASSES = 0x04;
         public const uint DIGCF_DEVICEINTERFACE = 0x10;

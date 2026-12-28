@@ -22,7 +22,8 @@ namespace OpenBattery
         private const string RemoteDbUrl = "https://raw.githubusercontent.com/Northvej/OpenBattery/main/devices.json";
         private const string NewIssueUrl = "https://github.com/Northvej/OpenBattery/issues/new";
 
-        private readonly NotifyIcon _trayIcon;
+        private readonly NativeTrayIcon _trayIcon;
+        private readonly ContextMenuStrip _menu;
         private readonly PopupForm _popup;
         private readonly DevicePoller _poller = new DevicePoller();
         private readonly System.Windows.Forms.Timer _pollTimer;
@@ -32,7 +33,6 @@ namespace OpenBattery
         private readonly EventWaitHandle _showEvent;
         private bool _isPolling;
         private bool _exiting;
-        private Icon _currentIcon;
 
         public TrayAppContext(EventWaitHandle showEvent)
         {
@@ -43,10 +43,11 @@ namespace OpenBattery
                 {
                     _poller.DismissGroup(group);
                     TriggerPollAsync();
-                });
+                },
+                null);
             var handle = _popup.Handle;
 
-            var menu = new ContextMenuStrip
+            _menu = new ContextMenuStrip
             {
                 Renderer = new DarkMenuRenderer(),
                 ShowImageMargin = true,
@@ -54,12 +55,12 @@ namespace OpenBattery
                 ForeColor = Color.FromArgb(240, 240, 245),
                 Font = new Font("Segoe UI", 9f)
             };
-            menu.Items.Add("Обновить сейчас", null, (s, e) => TriggerPollAsync());
-            menu.Items.Add("Обновить базу устройств", null, (s, e) => UpdateDatabaseAsync(true));
-            menu.Items.Add("Открыть devices.json", null, (s, e) => OpenConfigFile());
-            menu.Items.Add("Сообщить о новом устройстве...", null, (s, e) => OpenNewDeviceIssue());
-            menu.Items.Add("Скопировать HID (VID/PID)", null, (s, e) => CopyDiagnostics());
-            menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add("Обновить сейчас", null, (s, e) => TriggerPollAsync());
+            _menu.Items.Add("Обновить базу устройств", null, (s, e) => UpdateDatabaseAsync(true));
+            _menu.Items.Add("Открыть devices.json", null, (s, e) => OpenConfigFile());
+            _menu.Items.Add("Сообщить о новом устройстве...", null, (s, e) => OpenNewDeviceIssue());
+            _menu.Items.Add("Скопировать HID (VID/PID)", null, (s, e) => CopyDiagnostics());
+            _menu.Items.Add(new ToolStripSeparator());
 
             _autoUpdateDbItem = new ToolStripMenuItem("Автообновление базы (GitHub)")
             {
@@ -67,7 +68,7 @@ namespace OpenBattery
                 Checked = IsAutoUpdateDbEnabled()
             };
             _autoUpdateDbItem.Click += (s, e) => SetAutoUpdateDb(_autoUpdateDbItem.Checked);
-            menu.Items.Add(_autoUpdateDbItem);
+            _menu.Items.Add(_autoUpdateDbItem);
 
             _autoStartItem = new ToolStripMenuItem("Автозапуск с Windows")
             {
@@ -75,32 +76,22 @@ namespace OpenBattery
                 Checked = IsAutoStartEnabled()
             };
             _autoStartItem.Click += (s, e) => SetAutoStart(_autoStartItem.Checked);
-            menu.Items.Add(_autoStartItem);
+            _menu.Items.Add(_autoStartItem);
 
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Выход", null, (s, e) => ExitApp());
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add("Выход", null, (s, e) => ExitApp());
 
-            _currentIcon = CreateBatteryIcon(null);
-            _trayIcon = new NotifyIcon
+            _trayIcon = new NativeTrayIcon(CreateBatteryIcon(null), "OpenBattery");
+            _trayIcon.LeftClick += () =>
             {
-                Icon = _currentIcon,
-                Text = "OpenBattery",
-                ContextMenuStrip = menu,
-                Visible = true
-            };
-
-            _trayIcon.MouseClick += (s, e) =>
-            {
-                if (e.Button == MouseButtons.Left)
+                if (_popup.Visible) _popup.Hide();
+                else
                 {
-                    if (_popup.Visible) _popup.Hide();
-                    else
-                    {
-                        _popup.ShowNearTray();
-                        TriggerPollAsync();
-                    }
+                    _popup.ShowNearTray();
+                    TriggerPollAsync();
                 }
             };
+            _trayIcon.RightClick += () => _trayIcon.ShowContextMenu(_menu);
 
             // Listen for second-instance launch signal -> open popup immediately
             if (_showEvent != null)
@@ -185,8 +176,8 @@ namespace OpenBattery
                         if (!_notifiedLow.Contains(d.Id))
                         {
                             _notifiedLow.Add(d.Id);
-                            _trayIcon.ShowBalloonTip(4000, "Низкий заряд: " + d.Name,
-                                "Осталось " + pct + "% заряда.", ToolTipIcon.Warning);
+                            _trayIcon.ShowBalloon("Низкий заряд: " + d.Name,
+                                "Осталось " + pct + "% заряда.", true);
                         }
                     }
                     else if (pct >= 20 || d.Charging)
@@ -197,14 +188,7 @@ namespace OpenBattery
             }
 
             string tooltip = parts.Count > 0 ? string.Join(" | ", parts) : "OpenBattery: нет активных устройств";
-            if (tooltip.Length > 63) tooltip = tooltip.Substring(0, 63);
-            _trayIcon.Text = tooltip;
-
-            var newIcon = CreateBatteryIcon(minPct);
-            var oldIcon = _currentIcon;
-            _currentIcon = newIcon;
-            _trayIcon.Icon = newIcon;
-            if (oldIcon != null) oldIcon.Dispose();
+            _trayIcon.Update(CreateBatteryIcon(minPct), tooltip);
         }
 
         private void OpenConfigFile()
@@ -222,8 +206,8 @@ namespace OpenBattery
             {
                 string diag = DevicePoller.BuildHidDiagnostics();
                 Clipboard.SetText(diag);
-                _trayIcon.ShowBalloonTip(3000, "OpenBattery",
-                    "HID-диагностика скопирована в буфер обмена.", ToolTipIcon.Info);
+                _trayIcon.ShowBalloon("OpenBattery",
+                    "HID-диагностика скопирована в буфер обмена.", false);
             }
             catch { }
         }
@@ -241,8 +225,8 @@ namespace OpenBattery
                 {
                     Clipboard.SetText(diag);
                     url = NewIssueUrl + "?title=" + title;
-                    _trayIcon.ShowBalloonTip(3500, "OpenBattery",
-                        "HID-диагностика скопирована — вставьте её в открывшийся GitHub Issue.", ToolTipIcon.Info);
+                    _trayIcon.ShowBalloon("OpenBattery",
+                        "HID-диагностика скопирована — вставьте её в открывшийся GitHub Issue.", false);
                 }
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             }
@@ -278,10 +262,10 @@ namespace OpenBattery
                                 if (changed) TriggerPollAsync();
                                 if (notifyUser)
                                 {
-                                    _trayIcon.ShowBalloonTip(3000, "OpenBattery",
+                                    _trayIcon.ShowBalloon("OpenBattery",
                                         changed ? ("База устройств обновлена (" + parsed.devices.Count + " профилей).")
                                                 : "У вас уже актуальная база устройств.",
-                                        ToolTipIcon.Info);
+                                        false);
                                 }
                             }));
                         }
@@ -292,8 +276,8 @@ namespace OpenBattery
                     if (notifyUser && !_exiting && !_popup.IsDisposed && _popup.IsHandleCreated)
                     {
                         _popup.BeginInvoke((Action)(() =>
-                            _trayIcon.ShowBalloonTip(3000, "OpenBattery",
-                                "Не удалось обновить devices.json с GitHub.", ToolTipIcon.Warning)));
+                            _trayIcon.ShowBalloon("OpenBattery",
+                                "Не удалось обновить devices.json с GitHub.", true)));
                     }
                 }
             });
@@ -397,10 +381,8 @@ namespace OpenBattery
         {
             _exiting = true;
             _pollTimer.Stop();
-            _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _popup.Close();
-            if (_currentIcon != null) _currentIcon.Dispose();
             ExitThread();
         }
     }
