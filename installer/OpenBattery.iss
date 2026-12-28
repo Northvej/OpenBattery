@@ -41,12 +41,11 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\OpenBattery"; Filename: "{app}\OpenBattery.exe"
 Name: "{autodesktop}\OpenBattery"; Filename: "{app}\OpenBattery.exe"; Tasks: desktopicon
 
-[Run]
-Filename: "schtasks.exe"; Parameters: "/Create /F /SC ONLOGON /TN ""OpenBattery"" /TR ""\""{app}\OpenBattery.exe\"""""; Tasks: autostart; Flags: runhidden waituntilterminated
-Filename: "{app}\OpenBattery.exe"; Description: "{cm:LaunchProgram,OpenBattery}"; Flags: nowait postinstall skipifsilent
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "OpenBattery"; ValueData: """{app}\OpenBattery.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 
-[UninstallRun]
-Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""OpenBattery"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOpenBatteryTask"
+[Run]
+Filename: "{app}\OpenBattery.exe"; Description: "{cm:LaunchProgram,OpenBattery}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);

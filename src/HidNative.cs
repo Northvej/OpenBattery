@@ -144,6 +144,9 @@ namespace OpenBattery
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool DeleteFile(string lpFileName);
+
         public const uint DIGCF_PRESENT = 0x02;
         public const uint DIGCF_ALLCLASSES = 0x04;
         public const uint DIGCF_DEVICEINTERFACE = 0x10;
